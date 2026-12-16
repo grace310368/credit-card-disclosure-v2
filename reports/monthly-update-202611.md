@@ -57,3 +57,7 @@
 
 - 聯邦銀行 狀態 failed：<urlopen error [Errno 111] Connection refused>。
 - 聯邦銀行 需要補跑一次才成功，若連續數月如此，優先修這支爬蟲。
+
+
+---
+PR：https://github.com/grace310368/credit-card-disclosure-v2/pull/8
