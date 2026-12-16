@@ -43,7 +43,7 @@
 ### 資料抓取層（不寫 Excel）
 
 - `Script/<bank>_creditcard_disclosure.py` × 10：從官網（中信為本機上傳檔）抓資料，輸出標準 metrics JSON（含 `data_month`）。
-  台新的頁面編號會隨官網改版變動，腳本先讀法定揭露列表頁找「信用卡金融資訊」連結；台新、遠銀對偶發的 connection reset 重試 3 次。
+  台新的頁面編號會隨官網改版變動，腳本先讀法定揭露列表頁找「信用卡金融資訊」連結；聯邦從信用卡首頁 `card.ubot.com.tw/home` 點頁面下方「信用卡金融資訊」進資訊頁讀取（資訊頁是 JS 外殼時改讀其內容 HTML，首頁找不到連結時退回已知資訊頁）；台新、遠銀對偶發的 connection reset 重試 3 次。
   金額欄位以來源單位（仟元）回傳，並在 `metric_units` 宣告；不依賴共用模組，各自內建所需函式。
 - `Script/run_all_banks.py`：循序執行各銀行腳本、正規化並彙整為 summary JSON。
   - 卡數轉數字；`*_thousand` 金額轉 `*_million`（保留原始仟元欄）；百分比轉小數比率；補出扁平欄位供回寫層讀取

@@ -10,7 +10,9 @@ import sys
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from http.cookiejar import CookieJar
+from urllib.parse import urljoin, urlparse
+from urllib.request import HTTPCookieProcessor, HTTPSHandler, Request, build_opener
 
 
 def configure_utf8_stdio() -> None:
@@ -104,7 +106,7 @@ def normalize_value(value_text: str) -> dict:
 BANK_KEY = "ubot"
 BANK_NAME = "聯邦銀行"
 
-# 聯邦銀行這支腳本由 SPA 入口頁 + 實際內容 HTML 抽取信用卡金融資訊。
+# 聯邦銀行這支腳本從信用卡首頁點「信用卡金融資訊」進入資訊頁，抽取揭露表格（資訊頁若為 JS 外殼則讀其內容 HTML）。
 SOURCE_AMOUNT_UNIT = "仟元"
 STANDARD_CARD_UNIT = "張"
 
@@ -130,9 +132,11 @@ METRIC_UNITS = {
     "allowance_coverage_ratio_percent": "%",
 }
 
-# SPA entry page; used to mimic normal navigation flow.
+# 讀取路徑：信用卡首頁 → 點頁面下方「信用卡金融資訊」→ 信用卡資訊頁。
+HOME_URL = "https://card.ubot.com.tw/home"
+INFO_LINK_TEXT = "信用卡金融資訊"
+# 首頁找不到連結時的備援：已知的資訊頁（SPA 路由）與它實際載入的內容 HTML。
 ENTRY = "https://card.ubot.com.tw/ubcard/CreditCard_info"
-# Actual HTML content loaded by the SPA page.
 CONTENT_URL = "https://card.ubot.com.tw/ecard_source/html/ubcard/CreditCard_info.htm"
 
 HEADERS = {
@@ -182,24 +186,45 @@ def now_iso() -> str:
     return datetime.now(tz).isoformat(timespec="seconds")
 
 
-def request_text(url: str) -> str:
-    req = Request(url, headers=HEADERS, method="GET")
-    try:
-        with urlopen(req, timeout=30) as resp:
-            raw = resp.read()
-            charset = resp.headers.get_content_charset() or "utf-8"
-            return raw.decode(charset, errors="replace")
-    except URLError as exc:
-        reason = getattr(exc, "reason", exc)
-        if isinstance(reason, ssl.SSLCertVerificationError):
+class Browser:
+    """模擬瀏覽器依序點頁：共用 cookie、帶上一頁的 Referer；憑證驗證失敗時改用不驗證的連線重試一次。"""
+
+    def __init__(self) -> None:
+        self.cookies = CookieJar()
+        self.referer = ""
+        self.insecure = False
+
+    def _opener(self):
+        handlers = [HTTPCookieProcessor(self.cookies)]
+        if self.insecure:
             ctx = ssl.create_default_context()
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
-            with urlopen(req, timeout=30, context=ctx) as resp:
-                raw = resp.read()
-                charset = resp.headers.get_content_charset() or "utf-8"
-                return raw.decode(charset, errors="replace")
-        raise
+            handlers.append(HTTPSHandler(context=ctx))
+        return build_opener(*handlers)
+
+    def get(self, url: str) -> str:
+        headers = dict(HEADERS)
+        headers["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+        if self.referer:
+            headers["Referer"] = self.referer
+        req = Request(url, headers=headers, method="GET")
+        try:
+            text = self._read(req)
+        except URLError as exc:
+            reason = getattr(exc, "reason", exc)
+            if self.insecure or not isinstance(reason, ssl.SSLCertVerificationError):
+                raise
+            self.insecure = True
+            text = self._read(req)
+        self.referer = url
+        return text
+
+    def _read(self, req: Request) -> str:
+        with self._opener().open(req, timeout=30) as resp:
+            raw = resp.read()
+            charset = resp.headers.get_content_charset() or "utf-8"
+            return raw.decode(charset, errors="replace")
 
 
 def strip_tags(raw_html: str) -> str:
@@ -220,16 +245,81 @@ def normalize_label_text(text: str) -> str:
     return s.strip()
 
 
-def fetch_entry_page(steps: list[str]) -> None:
-    steps.append(f"STEP 1: 從固定入口抓取頁面：{ENTRY}")
-    request_text(ENTRY)
-    steps.append("STEP 2: 已進入聯邦信用卡金融資訊入口頁，準備抓取實際內容頁。")
+LINK_ATTR_PATTERNS = (
+    r'href\s*=\s*["\']([^"\']+)["\']',
+    r'(?:routerlink|ng-reflect-router-link|data-href|data-url|data-link)\s*=\s*["\']([^"\']+)["\']',
+    r'(?:location\.href|window\.open|location\.assign)\s*[=(]\s*["\']([^"\']+)["\']',
+)
 
 
-def fetch_content_page(steps: list[str]) -> str:
-    html = request_text(CONTENT_URL)
-    steps.append(f"STEP 3: 已取得聯邦信用卡金融資訊內容頁 HTML：{CONTENT_URL}")
-    return html
+def find_link_by_text(html: str, link_text: str, base_url: str) -> str:
+    """在頁面中找文字為 link_text 的連結（<a> 或帶 routerLink/onclick 的元素），回傳絕對網址；找不到回傳空字串。
+    用 lookahead 逐一比對每個起始標籤，外層 <li> 包住 <a> 時內層的 <a> 也會被檢查。"""
+    wanted = unicodedata.normalize("NFKC", link_text).replace(" ", "")
+    for m in re.finditer(r"(?=<(a|button|li|span|div)\b([^>]*)>([\s\S]*?)</\1>)", html, flags=re.I):
+        attrs, inner = m.group(2), m.group(3)
+        text = unicodedata.normalize("NFKC", strip_tags(inner)).replace(" ", "")
+        if text != wanted and not (wanted in text and len(text) <= len(wanted) + 6):
+            continue
+        for pattern in LINK_ATTR_PATTERNS:
+            hm = re.search(pattern, attrs, flags=re.I)
+            if not hm:
+                continue
+            href = html_lib.unescape(hm.group(1)).strip()
+            if not href or href.startswith("#") or href.lower().startswith(("javascript:", "mailto:", "tel:")):
+                continue
+            return urljoin(base_url, href)
+    return ""
+
+
+def has_disclosure_table(html: str) -> bool:
+    text = unicodedata.normalize("NFKC", strip_tags(html)).replace(" ", "")
+    return "流通卡數" in text and "有效卡數" in text
+
+
+def content_candidates(info_url: str, info_html: str) -> list[str]:
+    """資訊頁若是 SPA 外殼（表格由 JS 另外載入），找出實際內容 HTML 的網址。"""
+    candidates: list[str] = []
+    for m in re.finditer(r'["\']([^"\']*ecard_source/[^"\']*CreditCard_info[^"\']*\.html?)["\']', info_html, flags=re.I):
+        candidates.append(urljoin(info_url, m.group(1)))
+    # 依路由推導：/ubcard/CreditCard_info → /ecard_source/html/ubcard/CreditCard_info.htm
+    path = urlparse(info_url).path.strip("/")
+    if path:
+        candidates.append(urljoin(info_url, f"/ecard_source/html/{path}.htm"))
+    candidates.append(CONTENT_URL)
+    seen: set[str] = set()
+    return [u for u in candidates if not (u in seen or seen.add(u))]
+
+
+def fetch_disclosure_html(browser: Browser, steps: list[str]) -> tuple[str, str]:
+    """首頁 → 點「信用卡金融資訊」→ 資訊頁；回傳 (含揭露表格的 HTML, 其網址)。"""
+    steps.append(f"STEP 1: 開啟聯邦信用卡首頁：{HOME_URL}")
+    home_html = browser.get(HOME_URL)
+
+    info_url = find_link_by_text(home_html, INFO_LINK_TEXT, HOME_URL)
+    if info_url:
+        steps.append(f"STEP 2: 在首頁找到「{INFO_LINK_TEXT}」連結：{info_url}")
+    else:
+        info_url = ENTRY
+        steps.append(f"STEP 2: 首頁 HTML 中找不到「{INFO_LINK_TEXT}」連結（可能由 JS 產生），改用已知資訊頁：{info_url}")
+
+    info_html = browser.get(info_url)
+    if has_disclosure_table(info_html):
+        steps.append(f"STEP 3: 信用卡資訊頁已含揭露表格：{info_url}")
+        return info_html, info_url
+
+    last_error = ""
+    for url in content_candidates(info_url, info_html):
+        try:
+            html = browser.get(url)
+        except HTTPError as exc:
+            last_error = f"{url}: HTTP {exc.code}"
+            continue
+        if has_disclosure_table(html):
+            steps.append(f"STEP 3: 資訊頁為 JS 外殼，改讀其內容 HTML：{url}")
+            return html, url
+        last_error = f"{url}: 不含揭露表格"
+    raise ValueError(f"信用卡資訊頁與內容 HTML 都找不到揭露表格（{last_error}）")
 
 
 def extract_data_month(html: str, steps: list[str], fallback_month: str = "") -> tuple[str, str]:
@@ -332,8 +422,7 @@ def main() -> int:
     steps: list[str] = []
 
     try:
-        fetch_entry_page(steps)
-        html = fetch_content_page(steps)
+        html, source_url = fetch_disclosure_html(Browser(), steps)
         data_month, base_date_raw = extract_data_month(html, steps, args.month)
         metrics = extract_metrics(html, steps)
 
@@ -357,7 +446,7 @@ def main() -> int:
         if missing:
             result = build_result(
                 "partial_success" if metrics else "failed",
-                CONTENT_URL,
+                source_url,
                 data_month,
                 base_date_raw,
                 metrics,
@@ -368,7 +457,7 @@ def main() -> int:
         else:
             result = build_result(
                 "success",
-                CONTENT_URL,
+                source_url,
                 data_month,
                 base_date_raw,
                 metrics,
@@ -380,10 +469,10 @@ def main() -> int:
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
 
-    except (HTTPError, URLError, ValueError, json.JSONDecodeError) as exc:
+    except (HTTPError, URLError, OSError, ValueError, json.JSONDecodeError) as exc:
         result = build_result(
             "failed",
-            ENTRY,
+            HOME_URL,
             normalize_month_text(args.month) or args.month,
             "",
             {},
