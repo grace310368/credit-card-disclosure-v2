@@ -163,9 +163,11 @@ python creditcardinfo/Script/run_bank_bureau_bank_backfill.py --workbook 銀行�
 
 ## 自動排程與環境
 
-- 月更新由 **GitHub Actions** 執行（`.github/workflows/monthly-update.yml`，台灣時間每月 15 日 17:30，也可手動 Run workflow）：
+- 月更新由 **GitHub Actions** 執行（`.github/workflows/monthly-update.yml`，台灣時間每月 15 日 17:17，16、17 日同時間為備援排程，也可手動 Run workflow）：
   `monthly_update.py` 串起情境 A 全流程並產生報告，commit 到 `auto/monthly-update-<yyyymm>` 分支、開 PR 到 main（指派 repo 擁有者），
-  PR 連結寫入 `reports/latest-run.json`；失敗時開 Issue。需在 repo Settings → Actions → General 勾選
+  PR 連結寫入 `reports/latest-run.json`；失敗時開 Issue（同月已有開著的失敗 Issue 就改留言）。
+  GitHub 排程只保證盡量執行，可能延遲數小時或整次被丟棄，所以排了三天；排程觸發時先檢查本月是否已開過
+  `auto/monthly-update-*` PR，有就跳過。手動 Run workflow 不做這項檢查。需在 repo Settings → Actions → General 勾選
   「Allow GitHub Actions to create and approve pull requests」。
 - Claude Routine 兩支（台灣時間）：15 日 11:00 提醒上傳中信檔；15 日 18:30 用 git 讀最新 `auto/monthly-update-*` 分支的
   `latest-run.json` 與報告，推播／email 摘要與 PR 連結。這些 session 沒有 GitHub API 存取權，只能用 git 讀公開 repo。

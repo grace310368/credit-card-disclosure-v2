@@ -1,8 +1,13 @@
 name: 信用卡揭露月更新
 
 on:
+  # GitHub 排程只保證「盡量執行」，尖峰時可能延遲數小時或整次被丟棄（2026-12-15 就沒有啟動），
+  # 所以 15–17 日各排一次；check job 發現本月已開過月更新 PR 就跳過，不會重複開 PR 或 Issue。
+  # 分鐘用 17 避開整點與半點的排程尖峰。
   schedule:
-    - cron: "30 9 15 * *"   # 台灣時間每月 15 日 17:30（UTC 09:30）
+    - cron: "17 9 15 * *"   # 主排程：台灣時間每月 15 日 17:17（UTC 09:17）
+    - cron: "17 9 16 * *"   # 備援：16 日 17:17
+    - cron: "17 9 17 * *"   # 備援：17 日 17:17
   workflow_dispatch:
     inputs:
       month:
@@ -20,19 +25,49 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      - name: 檢查本月是否已開過月更新 PR
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # 手動 Run workflow 一律執行（例如要重跑或指定月份）
+          if [ "${{ github.event_name }}" != "schedule" ]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # 本月（台灣時間）1 日 00:00 換算成 UTC
+          SINCE=$(date -u -d "$(TZ=Asia/Taipei date +%Y-%m-01) 00:00 +0800" +%Y-%m-%dT%H:%M:%SZ)
+          PR=$(gh api "repos/$REPO/pulls?state=all&sort=created&direction=desc&per_page=30" \
+            --jq "[.[] | select(.head.ref | startswith(\"auto/monthly-update-\")) | select(.created_at >= \"$SINCE\")][0].html_url // empty")
+          if [ -n "$PR" ]; then
+            echo "本月已有月更新 PR：$PR，備援排程跳過"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "本月尚無月更新 PR（自 $SINCE 起），執行月更新"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
   update:
+    needs: check
+    if: needs.check.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
       GH_TOKEN: ${{ github.token }}
       OWNER: ${{ github.repository_owner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: main
           fetch-depth: 0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -60,7 +95,7 @@ jobs:
 
       - name: 上傳執行記錄（除錯用，保留 30 天）
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: monthly-update-logs
           path: out/
@@ -106,6 +141,15 @@ jobs:
         run: |
           set -euo pipefail
           RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          BODY=$(printf '月更新排程執行失敗。\n\n錯誤：%s\n\n執行記錄（含 out/ 中間檔）：%s\n\n請到 Claude Code 維護 session 說明狀況，或修正後在 Actions 頁面手動重跑（Run workflow）。' "${{ steps.status.outputs.error }}" "$RUN_URL")
-          gh issue create --title "信用卡揭露月更新失敗：$(date -u -d '+8 hours' +%Y-%m-%d)" --body "$BODY" --assignee "$OWNER"
+          BODY=$(printf '月更新排程執行失敗（%s）。\n\n錯誤：%s\n\n執行記錄（含 out/ 中間檔）：%s\n\n請到 Claude Code 維護 session 說明狀況，或修正後在 Actions 頁面手動重跑（Run workflow）。16、17 日的備援排程也會自動再試。' "$(TZ=Asia/Taipei date '+%Y-%m-%d %H:%M')" "${{ steps.status.outputs.error }}" "$RUN_URL")
+          # 本月已有開著的失敗 Issue（例如 15 日失敗、16 日備援又失敗）就留言，不重複開
+          MONTH_PREFIX="信用卡揭露月更新失敗：$(TZ=Asia/Taipei date +%Y-%m)"
+          EXISTING=$(gh api "repos/${{ github.repository }}/issues?state=open&per_page=50" \
+            --jq "[.[] | select(.pull_request == null) | select(.title | startswith(\"$MONTH_PREFIX\"))][0].number // empty")
+          if [ -n "$EXISTING" ]; then
+            gh api -X POST "repos/${{ github.repository }}/issues/$EXISTING/comments" -f body="$BODY" > /dev/null
+            echo "已在本月的失敗 Issue #$EXISTING 留言"
+          else
+            gh issue create --title "信用卡揭露月更新失敗：$(TZ=Asia/Taipei date +%Y-%m-%d)" --body "$BODY" --assignee "$OWNER"
+          fi
           exit 1
