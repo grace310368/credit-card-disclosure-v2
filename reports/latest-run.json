@@ -1,16 +1,16 @@
 {
-  "started_at": "2026-12-16T01:06:16",
+  "started_at": "2026-12-16T04:30:12",
   "workbook": "銀行局信用卡公開資料.xlsx",
-  "latest_yyyymm": 202610,
-  "requested_yyyymm": 202611,
+  "latest_yyyymm": 202611,
+  "requested_yyyymm": 202612,
   "bank_status": {
-    "中信": "success（115年11月）",
+    "中信": "success（115年06月）",
     "富邦": "success（115年11月）",
     "國泰": "success（115年11月）",
     "玉山": "success（115年11月）",
     "台新": "success（115年11月）",
     "星展": "success（115年11月）",
-    "聯邦": "failed（115年11月）",
+    "聯邦": "failed（115年12月）",
     "永豐": "success（115年11月）",
     "第一": "success（115年11月）",
     "遠東": "success（115年11月）"
@@ -20,8 +20,10 @@
     "聯邦"
   ],
   "retried_banks": [
-    "聯邦"
+    "聯邦",
+    "遠東"
   ],
+  "note": "官網尚未發布 115年12月，各行最新資料月為 115年11月，改以該月為目標；工作簿已有 202611，本次為同月重寫",
   "target_month": "115年11月",
   "yyyymm": 202611,
   "branch": "auto/monthly-update-202611",
@@ -29,23 +31,25 @@
   "verification": "ok",
   "mismatches": 0,
   "percent_anomalies": 0,
-  "warnings": [],
+  "warnings": [
+    "以下銀行資料月份與目標月 115年12月 不符，已跳過（留待 backfill 補正確月份）：中信(115年06月), 富邦(115年11月), 國泰(115年11月), 玉山(115年11月), 台新(115年11月), 星展(115年11月), 永豐(115年11月), 第一(115年11月), 遠東(115年11月)"
+  ],
   "jcic_latest": "115年07月",
   "market_months": [
     202610
   ],
   "timings": {
-    "write_month_block": 2.5,
-    "bank_bureau_backfill": 5.6,
-    "market_total": 8.0,
-    "jcic_avg_cards": 11.4,
-    "annual_sync": 2.6,
-    "verification": 2.1,
-    "percent_audit": 2.2,
-    "total": 34.3
+    "write_month_block": 2.2,
+    "bank_bureau_backfill": 3.7,
+    "market_total": 5.1,
+    "jcic_avg_cards": 6.0,
+    "annual_sync": 2.3,
+    "verification": 1.8,
+    "percent_audit": 2.0,
+    "total": 23.2
   },
   "report": "reports/monthly-update-202611.md",
-  "elapsed_seconds": 129.5,
-  "finished_at": "2026-12-16T01:08:26",
-  "pr_url": "https://github.com/grace310368/credit-card-disclosure-v2/pull/8"
+  "elapsed_seconds": 150.2,
+  "finished_at": "2026-12-16T04:32:42",
+  "pr_url": "https://github.com/grace310368/credit-card-disclosure-v2/pull/9"
 }
